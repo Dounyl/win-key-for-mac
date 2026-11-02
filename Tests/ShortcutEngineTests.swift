@@ -417,6 +417,74 @@ enum ShortcutEngineTests {
               "Browser toggle restores Command+T independently")
         check(ShortcutEngine().process(input(8, .command), options: browserOff, active: true).consume,
               "Common replacement stays enabled independently")
-        print("PASS: \(count) shortcut/state checks")
+        // Exercise real CGEvents without posting them to the user's session.
+        func scrollEvent(continuous: Int64 = 0) -> CGEvent {
+            let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 3,
+                                wheel1: 3, wheel2: -2, wheel3: 1)!
+            event.setIntegerValueField(.scrollWheelEventIsContinuous, value: continuous)
+            event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: 21)
+            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: 3.25)
+            event.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: -14)
+            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: -2.5)
+            event.flags = [.maskShift, .maskControl]
+            event.timestamp = 123_456_789
+            event.location = CGPoint(x: 120, y: 240)
+            return event
+        }
+        for (state, name) in [
+            (MonitorSnapshot(), "default settings"),
+            (MonitorSnapshot(enabled: true), "keyboard enabled, wheel disabled"),
+            (MonitorSnapshot(reverseMouseWheel: true, suspended: true), "permission suspended")
+        ] {
+            let event = scrollEvent()
+            let before = event.data! as Data
+            EventMonitor.applyScroll(to: event, snapshot: state)
+            check(event.data! as Data == before, "Wheel event unchanged with \(name)")
+        }
+        for state in [MonitorSnapshot(reverseMouseWheel: true),
+                      MonitorSnapshot(enabled: true, reverseMouseWheel: true),
+                      MonitorSnapshot(reverseMouseWheel: true, excluded: true),
+                      MonitorSnapshot(enabled: true, reverseMouseWheel: true, excluded: true)] {
+            let event = scrollEvent()
+            EventMonitor.applyScroll(to: event, snapshot: state)
+            check(event.getIntegerValueField(.scrollWheelEventDeltaAxis1) == -3 &&
+                  event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == -21 &&
+                  event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1) == -3.25,
+                  "Wheel reverses every vertical representation independently of keyboard state and exclusions")
+            check(event.getIntegerValueField(.scrollWheelEventDeltaAxis2) == -2 &&
+                  event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == -14 &&
+                  event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2) == -2.5 &&
+                  event.getIntegerValueField(.scrollWheelEventDeltaAxis3) == 1,
+                  "Wheel reversal preserves horizontal and third-axis scrolling")
+            check(event.flags == [.maskShift, .maskControl] && event.timestamp == 123_456_789 &&
+                  event.location == CGPoint(x: 120, y: 240),
+                  "Wheel reversal preserves modifier chords, timestamp and pointer location")
+            EventMonitor.applyScroll(to: event, snapshot: state)
+            check(event.getIntegerValueField(.scrollWheelEventDeltaAxis1) == 3 &&
+                  event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == 21 &&
+                  event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1) == 3.25,
+                  "Negative wheel deltas reverse without changing magnitude or precision")
+        }
+        for phase: Int64 in [0, 1, 2, 4, 8, 16] {
+            let event = scrollEvent(continuous: 1)
+            event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: phase)
+            let before = event.data! as Data
+            EventMonitor.applyScroll(to: event, snapshot: MonitorSnapshot(reverseMouseWheel: true))
+            check(event.data! as Data == before, "Continuous scrolling and momentum phase \(phase) pass through byte-for-byte")
+        }
+        let horizontalOnly = scrollEvent()
+        horizontalOnly.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: 0)
+        horizontalOnly.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: 0)
+        horizontalOnly.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: 0)
+        let horizontalBefore = horizontalOnly.data! as Data
+        EventMonitor.applyScroll(to: horizontalOnly, snapshot: MonitorSnapshot(reverseMouseWheel: true))
+        check(horizontalOnly.data! as Data == horizontalBefore, "Pure horizontal wheel scrolling is unchanged")
+        let keyEvent = CGEvent(keyboardEventSource: nil, virtualKey: 8, keyDown: true)!
+        let keyBefore = keyEvent.data! as Data
+        EventMonitor.applyScroll(to: keyEvent, snapshot: MonitorSnapshot(reverseMouseWheel: true))
+        check(keyEvent.data! as Data == keyBefore, "Wheel rule leaves keyboard events untouched")
+
+        print("PASS: \(count) shortcut/state/scroll checks")
     }
 }

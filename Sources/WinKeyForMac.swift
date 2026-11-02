@@ -3,8 +3,14 @@ import SwiftUI
 import ApplicationServices
 import ServiceManagement
 
+enum AppIdentity {
+    static let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "WinKeyForMac"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+}
+
 final class SettingsModel: ObservableObject {
     @Published var enabled = false
+    @Published var reverseMouseWheel = false
     @Published var common = true
     @Published var browser = true
     @Published var navigation = false
@@ -29,15 +35,22 @@ final class SettingsModel: ObservableObject {
     var excluded: Bool { exclusions[frontID] != nil }
     var canEnable: Bool { restoredModifiers && accessibility }
     var statusTitle: String {
-        if !enabled { return canEnable ? "已暂停" : "未启用" }
+        if !enabled {
+            if reverseMouseWheel {
+                if !accessibility { return "需要辅助功能权限" }
+                if reportedFailure { return "需要检查" }
+                return running ? "鼠标滚轮反转已启用" : "正在启动…"
+            }
+            return canEnable ? "已暂停" : "未启用"
+        }
         if !accessibility { return "需要辅助功能权限" }
         if reportedFailure { return "需要检查" }
         if excluded { return "当前应用暂停映射" }
         return running ? "Windows 快捷键已启用" : "正在启动…"
     }
     var statusColor: Color {
-        if enabled && running && !excluded && !reportedFailure { return .green }
-        return enabled && reportedFailure ? .red : .orange
+        if (enabled && !excluded || reverseMouseWheel) && running && !reportedFailure { return .green }
+        return (enabled || reverseMouseWheel) && reportedFailure ? .red : .orange
     }
 
     init() {
@@ -47,6 +60,7 @@ final class SettingsModel: ObservableObject {
         inputSwitch = savedBool("inputSwitch", default: false)
         shiftInputSwitch = savedBool("shiftInputSwitch", default: true)
         capsLockCase = savedBool("capsLockCase", default: true)
+        reverseMouseWheel = savedBool("reverseMouseWheel", default: false)
         restoredModifiers = defaults.bool(forKey: "restoredModifiers")
         exclusions = defaults.dictionary(forKey: "exclusions") as? [String: String] ?? [
             "com.apple.Terminal": "终端", "com.googlecode.iterm2": "iTerm2",
@@ -75,11 +89,12 @@ final class SettingsModel: ObservableObject {
             object: nil, queue: .main) { [weak self] _ in self?.monitor.stop() })
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification,
             object: nil, queue: .main) { [weak self] _ in
-                self?.message = "已唤醒，正在检查键盘监听。"
+                self?.message = "已唤醒，正在检查输入监听。"
                 self?.refreshHealth()
         })
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refreshHealth() }
         if defaults.bool(forKey: "enabled"), canEnable { setEnabled(true) }
+        if reverseMouseWheel { refreshHealth() }
     }
 
     private func savedBool(_ key: String, default fallback: Bool) -> Bool {
@@ -115,6 +130,13 @@ final class SettingsModel: ObservableObject {
         syncMonitor()
     }
 
+    func setReverseMouseWheel(_ value: Bool) {
+        reverseMouseWheel = value
+        defaults.set(value, forKey: "reverseMouseWheel")
+        if value { reportedFailure = false }
+        refreshHealth()
+    }
+
     func refreshHealth() {
         let granted = AXIsProcessTrusted()
         if accessibility && !granted {
@@ -125,7 +147,7 @@ final class SettingsModel: ObservableObject {
         accessibility = granted
         running = monitor.isRunning
         syncMonitor()
-        if enabled && granted && !reportedFailure {
+        if (enabled || reverseMouseWheel) && granted && !reportedFailure {
             if !monitor.isRunning { monitor.start() }
             else { monitor.checkHealth() }
         }
@@ -152,7 +174,8 @@ final class SettingsModel: ObservableObject {
             options: ShortcutOptions(common: common, browser: browser, navigation: navigation,
                                      inputSwitch: inputSwitch, shiftInputSwitch: shiftInputSwitch,
                                      capsLockCase: capsLockCase),
-            enabled: enabled, excluded: excluded, suspended: !accessibility, frontAppID: frontID))
+            enabled: enabled, reverseMouseWheel: reverseMouseWheel,
+            excluded: excluded, suspended: !accessibility, frontAppID: frontID))
     }
 
     func excludeCurrent() {
@@ -191,7 +214,7 @@ final class SettingsModel: ObservableObject {
             if value { try SMAppService.mainApp.register() }
             else { try SMAppService.mainApp.unregister() }
             launchAtLogin = SMAppService.mainApp.status == .enabled
-            if value && !launchAtLogin { message = "请在系统的登录项设置中允许 WinKeyForMac。" }
+            if value && !launchAtLogin { message = "请在系统的登录项设置中允许 \(AppIdentity.name)。" }
         } catch {
             launchAtLogin = SMAppService.mainApp.status == .enabled
             message = "登录启动设置失败。请先将应用放到固定位置，再重试。"
@@ -214,25 +237,25 @@ struct SettingsView: View {
                         .background(LinearGradient(colors: [.blue, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing))
                         .clipShape(RoundedRectangle(cornerRadius: 16))
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("WinKeyForMac").font(.system(size: 27, weight: .bold))
+                        Text(AppIdentity.name).font(.system(size: 27, weight: .bold))
                         Text("熟悉的快捷键，带到 Mac。").font(.system(size: 14)).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Text("试用版 0.4.2").font(.caption).foregroundStyle(.secondary)
+                    Text("版本 \(AppIdentity.version)").font(.caption).foregroundStyle(.secondary)
                 }
 
                 card {
                     HStack(alignment: .center) {
                         Circle().fill(model.statusColor).frame(width: 10, height: 10)
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(model.enabled ? model.statusTitle : "启用").font(.headline)
+                            Text(model.enabled ? model.statusTitle : "启用 Windows 快捷键").font(.headline)
                             if !model.message.isEmpty {
                                 Text(model.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         Spacer(minLength: 12)
-                        Toggle("启用", isOn: Binding(get: { model.enabled }, set: { model.setEnabled($0) }))
-                            .toggleStyle(.switch).labelsHidden().accessibilityLabel("启用")
+                        Toggle("启用 Windows 快捷键", isOn: Binding(get: { model.enabled }, set: { model.setEnabled($0) }))
+                            .toggleStyle(.switch).labelsHidden().accessibilityLabel("启用 Windows 快捷键")
                     }
                     if model.enabled && !model.running {
                         Button("重新检查并启用") { model.retry() }
@@ -258,7 +281,7 @@ struct SettingsView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("2  允许辅助功能").fontWeight(.medium)
-                                Text(model.accessibility ? "已授权" : "用于把指定快捷键转换为 Mac 操作。")
+                                Text(model.accessibility ? "已授权" : "用于替换快捷键和调整鼠标滚轮方向。")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -308,8 +331,8 @@ struct SettingsView: View {
                 card {
                     HStack {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text("应用例外").font(.headline)
-                            Text("终端、远程桌面和虚拟机默认保留原有按键。")
+                            Text("应用例外 · 仅键盘快捷键").font(.headline)
+                            Text("终端、远程桌面和虚拟机默认保留原有按键；滚轮反转在所有应用中生效。")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -319,7 +342,7 @@ struct SettingsView: View {
                         HStack {
                             Text("最近使用：\(model.frontName)").font(.caption).foregroundStyle(.secondary)
                             Spacer()
-                            Button(model.excluded ? "恢复此应用映射" : "暂停此应用映射") {
+                            Button(model.excluded ? "恢复此应用快捷键" : "暂停此应用快捷键") {
                                 if model.excluded { model.removeExclusion(model.frontID) }
                                 else { model.excludeCurrent() }
                             }
@@ -333,6 +356,29 @@ struct SettingsView: View {
                                 Spacer()
                                 Button("移除") { model.removeExclusion(id) }.controlSize(.small)
                             }
+                        }
+                    }
+                }
+
+                card {
+                    Text("鼠标滚轮").font(.headline)
+                    Toggle(isOn: Binding(get: { model.reverseMouseWheel }, set: { model.setReverseMouseWheel($0) })) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("反转鼠标滚轮方向").font(.system(size: 13, weight: .medium))
+                            Text("反转普通滚轮的上下滚动；触控板和横向滚动保持原样。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.toggleStyle(.switch)
+                    Text("系统“自然滚动”保持开启，即可让普通滚轮使用传统方向。此项独立生效，不受键盘开关和应用例外影响；输出连续滚动的鼠标暂不处理。")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if model.reverseMouseWheel {
+                        Text(!model.accessibility ? "需要辅助功能权限" :
+                            (model.running ? "鼠标滚轮反转已启用" : "输入监听未运行"))
+                            .font(.caption).foregroundStyle(.secondary)
+                        if !model.accessibility {
+                            Button("打开授权设置") { model.grantAccessibility() }
+                        } else if !model.running {
+                            Button("重新检查并启用滚轮反转") { model.setReverseMouseWheel(true) }
                         }
                     }
                 }
@@ -394,7 +440,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular)
         installMainMenu()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item?.autosaveName = "WinKeyForMac.StatusItem"
+        item?.autosaveName = "\(AppIdentity.name).StatusItem"
         item?.isVisible = true
         model.onChange = { [weak self] in self?.updateMenu() }
         updateMenu()
@@ -405,29 +451,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let item else { return }
         let symbol = model.enabled && model.running ? "keyboard.fill" : "keyboard"
         if let button = item.button {
-            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "WinKeyForMac")
+            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: AppIdentity.name)
             image?.size = NSSize(width: 18, height: 18)
             image?.isTemplate = true
             button.image = image
             button.imagePosition = .imageOnly
             button.title = ""
-            button.setAccessibilityLabel("WinKeyForMac · 打开快捷键菜单")
+            button.setAccessibilityLabel("\(AppIdentity.name) · 打开快捷键菜单")
         }
-        item.button?.toolTip = "WinKeyForMac · \(model.statusTitle)"
+        item.button?.toolTip = "\(AppIdentity.name) · \(model.statusTitle)"
         let menu = NSMenu()
         let status = NSMenuItem(title: model.statusTitle, action: nil, keyEquivalent: "")
         status.isEnabled = false; menu.addItem(status)
         menu.addItem(.separator())
         let toggle = NSMenuItem(title: model.enabled ? "暂停 Windows 快捷键" : "启用 Windows 快捷键", action: #selector(toggleEnabled), keyEquivalent: "")
         toggle.target = self; menu.addItem(toggle)
+        let wheel = NSMenuItem(title: "反转鼠标滚轮方向", action: #selector(toggleMouseWheel), keyEquivalent: "")
+        wheel.state = model.reverseMouseWheel ? .on : .off
+        wheel.target = self; menu.addItem(wheel)
         if !model.frontID.isEmpty {
-            let exclusion = NSMenuItem(title: model.excluded ? "恢复 \(model.frontName) 的映射" : "暂停 \(model.frontName) 的映射", action: #selector(toggleExclusion), keyEquivalent: "")
+            let exclusion = NSMenuItem(title: model.excluded ? "恢复 \(model.frontName) 的快捷键" : "暂停 \(model.frontName) 的快捷键", action: #selector(toggleExclusion), keyEquivalent: "")
             exclusion.target = self; menu.addItem(exclusion)
         }
         let settings = NSMenuItem(title: "打开设置…", action: #selector(showSettings), keyEquivalent: "")
         settings.target = self; menu.addItem(settings)
         menu.addItem(.separator())
-        let quit = NSMenuItem(title: "退出 WinKeyForMac", action: #selector(quitApp), keyEquivalent: "")
+        let quit = NSMenuItem(title: "退出 \(AppIdentity.name)", action: #selector(quitApp), keyEquivalent: "")
         quit.target = self; menu.addItem(quit)
         item.menu = menu
     }
@@ -436,16 +485,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let main = NSMenu()
         let appEntry = NSMenuItem()
         main.addItem(appEntry)
-        let appMenu = NSMenu(title: "WinKeyForMac")
-        let settings = NSMenuItem(title: "WinKeyForMac 设置…", action: #selector(showSettings), keyEquivalent: ",")
+        let appMenu = NSMenu(title: AppIdentity.name)
+        let settings = NSMenuItem(title: "\(AppIdentity.name) 设置…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         appMenu.addItem(settings)
         appMenu.addItem(.separator())
-        let hide = NSMenuItem(title: "隐藏 WinKeyForMac", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hide = NSMenuItem(title: "隐藏 \(AppIdentity.name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         hide.target = NSApp
         appMenu.addItem(hide)
         appMenu.addItem(.separator())
-        let quit = NSMenuItem(title: "退出 WinKeyForMac", action: #selector(quitApp), keyEquivalent: "q")
+        let quit = NSMenuItem(title: "退出 \(AppIdentity.name)", action: #selector(quitApp), keyEquivalent: "q")
         quit.target = self
         appMenu.addItem(quit)
         appEntry.submenu = appMenu
@@ -454,7 +503,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
-        let settings = NSMenuItem(title: "打开 WinKeyForMac 设置…", action: #selector(showSettings), keyEquivalent: "")
+        let settings = NSMenuItem(title: "打开 \(AppIdentity.name) 设置…", action: #selector(showSettings), keyEquivalent: "")
         settings.target = self
         menu.addItem(settings)
         let toggle = NSMenuItem(title: model.enabled ? "暂停 Windows 快捷键" : "启用 Windows 快捷键", action: #selector(toggleEnabled), keyEquivalent: "")
@@ -464,6 +513,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func toggleEnabled() { model.setEnabled(!model.enabled) }
+    @objc private func toggleMouseWheel() { model.setReverseMouseWheel(!model.reverseMouseWheel) }
     @objc private func toggleExclusion() {
         if model.excluded { model.removeExclusion(model.frontID) } else { model.excludeCurrent() }
     }
@@ -474,7 +524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if window == nil {
             let content = NSHostingController(rootView: SettingsView(model: model))
             let created = NSWindow(contentViewController: content)
-            created.title = "WinKeyForMac · Windows 操作习惯"
+            created.title = "\(AppIdentity.name) · Windows 操作习惯"
             created.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             created.setContentSize(NSSize(width: 700, height: 810))
             created.minSize = NSSize(width: 670, height: 710)

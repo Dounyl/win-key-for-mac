@@ -5,6 +5,7 @@ import Carbon
 struct MonitorSnapshot {
     var options = ShortcutOptions()
     var enabled = false
+    var reverseMouseWheel = false
     var excluded = false
     var suspended = false
     var frontAppID = ""
@@ -51,7 +52,7 @@ final class EventMonitor {
         guard worker == nil else { lock.unlock(); return }
         stopping = false
         let thread = Thread { [weak self] in self?.run() }
-        thread.name = "WinKeyForMac keyboard events"
+        thread.name = "WinKeyForMac input events"
         thread.qualityOfService = .userInteractive
         worker = thread
         lock.unlock()
@@ -110,7 +111,7 @@ final class EventMonitor {
             guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0) else {
                 CFMachPortInvalidate(eventTap)
                 lock.lock(); worker = nil; running = false; lock.unlock()
-                emit("无法创建键盘监听，请重新启用。", ok: false)
+                emit("无法创建输入监听，请重新启用。", ok: false)
                 return
             }
             let currentLoop = CFRunLoopGetCurrent()!
@@ -123,7 +124,7 @@ final class EventMonitor {
             CFRunLoopAddSource(currentLoop, source, .commonModes)
             CGEvent.tapEnable(tap: eventTap, enable: true)
             recoveryTimes.removeAll()
-            emit("键盘监听运行中", ok: true)
+            emit("输入监听运行中", ok: true)
             if !shouldStop { CFRunLoopRun() }
             engine.reset()
             CGEvent.tapEnable(tap: eventTap, enable: false)
@@ -162,11 +163,12 @@ final class EventMonitor {
             CFRunLoopStop(CFRunLoopGetCurrent())
             return Unmanaged.passUnretained(event)
         }
+        lock.lock(); let current = snapshot; lock.unlock()
         if Self.pointerEvents.contains(type) {
             engine.cancelShiftTap()
+            if type == .scrollWheel { Self.applyScroll(to: event, snapshot: current) }
             return Unmanaged.passUnretained(event)
         }
-        lock.lock(); let current = snapshot; lock.unlock()
         let phase: KeyPhase = type == .flagsChanged ? .flags : (type == .keyUp ? .up : .down)
         let input = KeyInput(code: UInt16(event.getIntegerValueField(.keyboardEventKeycode)),
                              phase: phase, modifiers: Modifiers(rawValue: event.flags.rawValue),
@@ -187,6 +189,23 @@ final class EventMonitor {
         if decision.consume { return nil }
         Self.apply(decision, to: event, input: input)
         return Unmanaged.passUnretained(event)
+    }
+
+    static func applyScroll(to event: CGEvent, snapshot: MonitorSnapshot) {
+        // This identifies discrete wheel scrolling, not a physical device ID.
+        // Leave continuous scrolling (trackpads and some mouse drivers) untouched.
+        // App exclusions and the keyboard enable switch apply only to shortcut mapping.
+        guard snapshot.reverseMouseWheel, !snapshot.suspended, event.type == .scrollWheel,
+              event.getIntegerValueField(.scrollWheelEventIsContinuous) == 0 else { return }
+        // Update all vertical representations: clients may read lines, pixels or fixed-point data.
+        // Keep horizontal scrolling, event flags and gesture/momentum metadata unchanged.
+        let lines = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
+        let points = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
+        let precise = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
+        guard lines != Int64.min, points != Int64.min else { return }
+        event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: -lines)
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: -points)
+        event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: -precise)
     }
 
     static func apply(_ decision: KeyDecision, to event: CGEvent, input: KeyInput) {
