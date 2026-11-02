@@ -8,7 +8,7 @@
 
 ## 已有标签
 
-截至 **2026-10-30** 核对，本地和 GitHub 上均有下列正式标签：
+截至 **2026-11-02** 核对，本地和 GitHub 上均有下列正式标签：
 
 | 标签 | 提交 | 应用版本 | 构建号 | GitHub Release |
 | --- | --- | --- | --- | --- |
@@ -16,6 +16,7 @@
 | `v0.4.0` | `8174a3e33c7a8fe8767e9ab879664f9b4afe99df` | `0.4.0` | `6` | 已发布 |
 | `v0.4.1` | `685135cf4de7e3258a8ab336e18663244553f958` | `0.4.1` | `7` | 已发布 |
 | `v0.4.2` | `eabde05fabba0fee2ee1cca0f3a9784d0806b8d7` | `0.4.2` | `8` | 已发布 |
+| `v0.5.0` | `64c678d9fb3efe3e61a85b8dad718eed63ed4989` | `0.5.0` | `9` | 已发布 |
 
 该表是核对快照，实际发布时必须重新读取远端状态：
 
@@ -29,7 +30,9 @@ git tag --list --sort=version:refname
 
 `v0.4.1` 修复 Caps Lock 显示大写但仍输出小写的问题。`v0.4.2` 移除安全输入状态下应用主动暂停映射的规则，避免该规则使 Ctrl 粘贴短暂失效；系统自身的事件限制仍可能影响映射。`v0.4.2` 的主分支和标签构建均已通过，Apple Silicon、Intel 两个 ZIP 及各自 SHA-256 文件共四个附件已公开发布。
 
-在此基线上，单纯修复的下一版为 `v0.4.3`，新增功能的下一版为 `v0.5.0`；构建号至少为 `9`。这两个版本尚未创建，不应复用现有标签。
+`v0.5.0` 新增独立的普通鼠标滚轮纵向反转开关，保留触控板和横向滚动；应用例外仅影响键盘快捷键，界面将键盘配置集中排列，滚轮配置位于其下方。主分支构建 [41386018299](https://github.com/Dounyl/win-key-for-mac/actions/runs/41386018299) 和标签发布 [41386255006](https://github.com/Dounyl/win-key-for-mac/actions/runs/41386255006) 均已通过，两个架构的 ZIP 及各自 SHA-256 文件共四个附件已在 [GitHub Release](https://github.com/Dounyl/win-key-for-mac/releases/tag/v0.5.0) 公开发布。本地 393 项检查、解压后签名与校验值验证通过；本机已替换安装正式版，用户确认实测通过。
+
+在此基线上，单纯修复的下一版为 `v0.5.1`，新增功能的下一版为 `v0.6.0`；构建号至少为 `10`。这两个版本尚未创建，不应复用现有标签。
 
 ## 本地构建
 
@@ -49,7 +52,7 @@ bash scripts/build.sh --test
 bash scripts/package.sh
 
 # 发布前同时校验标签与应用版本一致
-bash scripts/package.sh v0.4.0
+bash scripts/package.sh v0.5.0
 ```
 
 可安装应用默认输出到 `release/WinKeyForMac.app`；发布包命名为 `release/WinKeyForMac-<版本>-macOS-<架构>.zip`，并附带同名 `.zip.sha256` 文件。`arm64` 对应 Apple Silicon，`x86_64` 对应 Intel。压缩包保留应用目录结构、文件元数据和可执行权限。
@@ -69,17 +72,17 @@ bash scripts/package.sh v0.4.0
 | 推送符合版本规则的 `v*` 标签 | 是 | 两种架构都成功后发布 |
 | 手动运行并指定已存在的标签 | 是，构建该标签对应的源码 | 上传或补全该版本 |
 
-手动执行时也遵循技能中的规则。例如，下一次修复版选定 `0.4.3` 后：
+手动执行时也遵循技能中的规则。例如，下一次修复版选定 `0.5.1` 后：
 
-1. 更新 `Info.plist` 的 `CFBundleShortVersionString` 为 `0.4.3`，`CFBundleVersion` 至少为 `9`，同步界面版本，验证并提交本次发布所需的全部源码、测试和配置。
+1. 更新 `Info.plist` 的 `CFBundleShortVersionString` 为 `0.5.1`，`CFBundleVersion` 至少为 `10`，同步界面版本，验证并提交本次发布所需的全部源码、测试和配置。
 2. 记录该次提交的准确 SHA，推送到 `main`，等待该 SHA 对应的主分支构建通过，再创建带说明的标签。以下变量必须填入实际已经验证的提交：
 
    ```sh
    release_commit="实际已验证的提交 SHA"
    git push origin "${release_commit}:refs/heads/main"
    # 等待上述提交的主分支 CI 成功后继续。
-   git tag -a v0.4.3 "$release_commit" -m "WinKeyForMac v0.4.3"
-   git push origin refs/tags/v0.4.3
+   git tag -a v0.5.1 "$release_commit" -m "WinKeyForMac v0.5.1"
+   git push origin refs/tags/v0.5.1
    ```
 
 3. GitHub Actions 检出标签对应源码，在两种架构的 macOS runner 上构建。标签必须严格等于 `v` 加应用版本，不一致时终止发布。
@@ -92,5 +95,5 @@ bash scripts/package.sh v0.4.0
 下载 ZIP 和对应的校验文件后，在下载目录执行：
 
 ```sh
-shasum -a 256 -c WinKeyForMac-0.4.0-macOS-arm64.zip.sha256
+shasum -a 256 -c WinKeyForMac-0.5.0-macOS-arm64.zip.sha256
 ```
