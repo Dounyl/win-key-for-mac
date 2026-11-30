@@ -23,10 +23,12 @@ final class SettingsModel: ObservableObject {
     @Published var frontName = ""
     @Published var frontID = ""
     @Published var message = ""
+    @Published var shortcutWarning = ""
     @Published var exclusions: [String: String] = [:]
     @Published var launchAtLogin = false
 
     private let monitor = EventMonitor()
+    private let hotKeys = ShortcutHotKeys()
     private let defaults = UserDefaults.standard
     private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
@@ -76,17 +78,27 @@ final class SettingsModel: ObservableObject {
             self.message = text
             self.running = self.monitor.isRunning && ok
             self.reportedFailure = !ok
+            self.syncMonitor()
             self.onChange?()
         }
         monitor.inputRequested = { [weak self] in
             if let error = InputSources.toggleChineseEnglish() { self?.message = error }
+        }
+        hotKeys.targetPID = { [weak self] in
+            guard let self, self.enabled, self.canEnable, !self.reportedFailure,
+                  let app = NSWorkspace.shared.frontmostApplication,
+                  self.exclusions[app.bundleIdentifier ?? ""] == nil else { return nil }
+            return app.processIdentifier
         }
         refreshFrontApp()
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
             object: nil, queue: .main) { [weak self] _ in self?.refreshFrontApp() })
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification,
-            object: nil, queue: .main) { [weak self] _ in self?.monitor.stop() })
+            object: nil, queue: .main) { [weak self] _ in
+                self?.hotKeys.stop()
+                self?.monitor.stop()
+        })
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification,
             object: nil, queue: .main) { [weak self] _ in
                 self?.message = "已唤醒，正在检查输入监听。"
@@ -156,6 +168,7 @@ final class SettingsModel: ObservableObject {
 
     func retry() {
         reportedFailure = false
+        hotKeys.stop()
         refreshHealth()
         if !enabled { setEnabled(true) }
     }
@@ -170,12 +183,17 @@ final class SettingsModel: ObservableObject {
     }
 
     private func syncMonitor() {
+        let options = ShortcutOptions(common: common, browser: browser, navigation: navigation,
+                                      inputSwitch: inputSwitch, shiftInputSwitch: shiftInputSwitch,
+                                      capsLockCase: capsLockCase)
+        hotKeys.update(options: options,
+            active: enabled && canEnable && !excluded && !reportedFailure)
+        shortcutWarning = hotKeys.registrationWarning ?? ""
         monitor.update(MonitorSnapshot(
-            options: ShortcutOptions(common: common, browser: browser, navigation: navigation,
-                                     inputSwitch: inputSwitch, shiftInputSwitch: shiftInputSwitch,
-                                     capsLockCase: capsLockCase),
+            options: options,
             enabled: enabled, reverseMouseWheel: reverseMouseWheel,
-            excluded: excluded, suspended: !accessibility, frontAppID: frontID))
+            excluded: excluded, suspended: !accessibility, frontAppID: frontID,
+            systemHotKeys: hotKeys.registeredRules))
     }
 
     func excludeCurrent() {
@@ -221,7 +239,7 @@ final class SettingsModel: ObservableObject {
         }
     }
 
-    func shutdown() { timer?.invalidate(); monitor.stop() }
+    func shutdown() { timer?.invalidate(); hotKeys.stop(); monitor.stop() }
 }
 
 struct SettingsView: View {
@@ -252,6 +270,9 @@ struct SettingsView: View {
                             if !model.message.isEmpty {
                                 Text(model.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
+                            if !model.shortcutWarning.isEmpty {
+                                Text(model.shortcutWarning).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         Spacer(minLength: 12)
                         Toggle("启用 Windows 快捷键", isOn: Binding(get: { model.enabled }, set: { model.setEnabled($0) }))
@@ -259,6 +280,8 @@ struct SettingsView: View {
                     }
                     if model.enabled && !model.running {
                         Button("重新检查并启用") { model.retry() }
+                    } else if !model.shortcutWarning.isEmpty {
+                        Button("重新检查快捷键冲突") { model.retry() }
                     }
                 }
 

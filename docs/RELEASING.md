@@ -42,6 +42,9 @@ git tag --list --sort=version:refname
 # 只运行快捷键和状态机测试
 bash scripts/test.sh
 
+# 在桌面会话中检查系统热键注册、占用冲突和暂停后的注销，不发送按键
+bash scripts/test.sh --system-hotkeys
+
 # 测试、编译、生成图标、临时签名并验证
 bash scripts/build.sh
 
@@ -59,7 +62,7 @@ bash scripts/package.sh v0.5.0
 
 `--test` 默认输出到 `.work/scroll-wheel/WinKeyForMac-ScrollTest.app`，也可在参数后指定输出路径。测试版的应用名、可执行文件和界面名称均为 `WinKeyForMac-ScrollTest`，应用标识与签名标识均为 `local.winkeys.mac.scrolltest`，偏好设置也独立保存。测试时请在辅助功能设置中单独添加并授权该测试应用。
 
-过程文件放在 `.work/`，构建产物放在 `release/`，两者均被 Git 忽略。全新检出可直接构建，不依赖历史产物。测试覆盖快捷键规则和状态机；真实键盘、辅助功能授权、不同应用和睡眠唤醒仍需实机验证。
+过程文件放在 `.work/`，构建产物放在 `release/`，两者均被 Git 忽略。全新检出可直接构建，不依赖历史产物。默认测试覆盖快捷键规则、系统热键输出事件、状态机与滚轮；`--system-hotkeys` 检查真实注册和生命周期，需要可访问 WindowServer 的桌面会话。真实物理按键在密码框中的送达、辅助功能授权、不同应用和睡眠唤醒仍需实机验证。
 
 ## GitHub Actions 发布
 

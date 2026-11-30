@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import AppKit
 
 @main
 enum ShortcutEngineTests {
@@ -10,11 +11,65 @@ enum ShortcutEngineTests {
     }
 
     static func main() {
+        if CommandLine.arguments.contains("--system-hotkeys") {
+            checkSystemHotKeyRegistration()
+            return
+        }
         let options = ShortcutOptions()
         func input(_ code: UInt16, _ modifiers: Modifiers, _ phase: KeyPhase = .down,
                    repeatKey: Bool = false, timestamp: UInt64 = 0) -> KeyInput {
             KeyInput(code: code, phase: phase, modifiers: modifiers, repeatKey: repeatKey, timestamp: timestamp)
         }
+
+        // System hot keys and the event tap share one table, across every feature combination.
+        for mask in 0..<8 {
+            var groups = options
+            groups.common = mask & 1 != 0
+            groups.browser = mask & 2 != 0
+            groups.navigation = mask & 4 != 0
+            let rules = ShortcutEngine.rules(for: groups)
+            check(rules.count == (groups.common ? 17 : 0) + (groups.browser ? 18 : 0) +
+                  (groups.navigation ? 12 : 0), "Hot-key registration follows enabled groups")
+            for rule in rules {
+                let key = input(rule.sourceCode, rule.sourceModifiers)
+                let mapped = ShortcutEngine().process(key, options: groups, active: true)
+                check(mapped.code == rule.targetCode && mapped.modifiers == rule.targetModifiers && !mapped.consume,
+                      "Hot-key table matches the original event-tap conversion")
+                let engine = ShortcutEngine()
+                for phase: KeyPhase in [.down, .up] {
+                    let forwarded = engine.process(input(rule.sourceCode, rule.sourceModifiers, phase),
+                        options: groups, active: true, systemHotKeys: [rule])
+                    check(forwarded.code == rule.sourceCode && forwarded.modifiers == rule.sourceModifiers &&
+                          !forwarded.consume, "Registered source reaches the system dispatcher without double conversion")
+                    let event = ShortcutHotKeys.keyEvent(rule: rule, down: phase == .down)!
+                    check(event.type == (phase == .down ? .keyDown : .keyUp) &&
+                          event.getIntegerValueField(.keyboardEventKeycode) == Int64(rule.targetCode) &&
+                          event.flags.rawValue == rule.targetModifiers.rawValue && ShortcutHotKeys.isGenerated(event),
+                          "System hot key produces a tagged target event with matching down/up flags")
+                }
+                if rule.targetModifiers.contains(.command) {
+                    let native = ShortcutEngine().process(input(rule.targetCode, rule.targetModifiers),
+                        options: groups, active: true, systemHotKeys: rules)
+                    check(native.consume, "System hot keys preserve replacement-mode Command blocking")
+                }
+                let repeated = ShortcutHotKeys.keyEvent(rule: rule, down: true, repeatKey: true,
+                    preservedFlags: [.maskAlphaShift, .maskSecondaryFn])!
+                check(repeated.getIntegerValueField(.keyboardEventAutorepeat) == 1 &&
+                      repeated.flags == CGEventFlags(rawValue: rule.targetModifiers.rawValue)
+                        .union([.maskAlphaShift, .maskSecondaryFn]), "Hot-key repeats preserve Caps Lock and Fn")
+            }
+        }
+        let ordinaryEvent = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: true)!
+        check(!ShortcutHotKeys.isGenerated(ordinaryEvent), "Physical/native events do not bypass Command blocking")
+        let partialRules = ShortcutEngine.rules(for: options).filter { $0.sourceCode == 9 }
+        let partial = ShortcutEngine().process(input(8, .control), options: options, active: true,
+                                              systemHotKeys: partialRules)
+        check(partial.modifiers == .command, "A registration conflict keeps event-tap mapping for that chord")
+        var hotKeyInputOptions = options
+        hotKeyInputOptions.inputSwitch = true
+        check(ShortcutEngine().process(input(49, .control), options: hotKeyInputOptions, active: true,
+              systemHotKeys: ShortcutEngine.rules(for: options)).switchInput,
+              "System hot-key routing preserves the separate Ctrl+Space feature")
 
         // Every advertised letter is verified against an explicit expected macOS shortcut.
         for code: UInt16 in [0, 1, 3, 6, 7, 8, 9, 13, 31, 35, 45, 15, 17, 37] {
@@ -486,5 +541,42 @@ enum ShortcutEngineTests {
         check(keyEvent.data! as Data == keyBefore, "Wheel rule leaves keyboard events untouched")
 
         print("PASS: \(count) shortcut/state/scroll checks")
+    }
+
+    // Optional desktop-session smoke check. It registers keys briefly without posting any input.
+    static func checkSystemHotKeyRegistration() {
+        _ = NSApplication.shared
+        let hotKeys = ShortcutHotKeys()
+        var options = ShortcutOptions()
+        options.navigation = true
+        let requested = ShortcutEngine.rules(for: options)
+        let status = hotKeys.update(options: options, active: true)
+        let registered = hotKeys.registeredRules
+        check(!registered.isEmpty, "Desktop session registers available system hot keys")
+        check(registered.allSatisfy { requested.contains($0) }, "Only enabled rules are registered")
+        check(registered.count + hotKeys.failedCount == requested.count, "Every requested rule is accounted for")
+        check((status == 0) == (hotKeys.failedCount == 0), "Registration conflicts are reported without removing successful rules")
+        check(hotKeys.update(options: options, active: true) == status && hotKeys.registeredRules == registered,
+              "Unchanged settings preserve registrations and conflict status")
+        print("System hot keys: \(registered.count)/\(requested.count) registered, status=\(status)")
+        if let warning = hotKeys.registrationWarning { print(warning) }
+
+        let contender = ShortcutHotKeys()
+        check(contender.update(options: options, active: true) != 0 && contender.registeredRules.isEmpty,
+              "Exclusive registration prevents duplicate shortcut delivery")
+        hotKeys.stop()
+        check(hotKeys.registeredRules.isEmpty && hotKeys.failedCount == 0, "Stop releases all hot keys")
+        contender.stop()
+        _ = contender.update(options: options, active: true)
+        check(contender.registeredRules == registered, "Released hot keys can be registered again")
+        contender.stop()
+
+        options.common = false
+        _ = hotKeys.update(options: options, active: true)
+        check(hotKeys.registeredRules.allSatisfy { ShortcutEngine.rules(for: options).contains($0) },
+              "Disabling a group unregisters its chords")
+        check(hotKeys.update(options: options, active: false) == 0 && hotKeys.registeredRules.isEmpty,
+              "Pause, exclusion or permission loss releases global shortcuts")
+        print("PASS: \(count) system hot-key registration/lifecycle checks")
     }
 }

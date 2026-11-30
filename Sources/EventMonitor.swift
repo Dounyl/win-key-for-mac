@@ -9,6 +9,7 @@ struct MonitorSnapshot {
     var excluded = false
     var suspended = false
     var frontAppID = ""
+    var systemHotKeys: [ShortcutEngine.Rule] = []
 }
 
 /// Owns one event-tap thread inside the app; no helper process or driver.
@@ -163,6 +164,8 @@ final class EventMonitor {
             CFRunLoopStop(CFRunLoopGetCurrent())
             return Unmanaged.passUnretained(event)
         }
+        // System-hot-key output is already mapped. In particular, do not swallow its Command chord.
+        if ShortcutHotKeys.isGenerated(event) { return Unmanaged.passUnretained(event) }
         lock.lock(); let current = snapshot; lock.unlock()
         if Self.pointerEvents.contains(type) {
             engine.cancelShiftTap()
@@ -176,7 +179,8 @@ final class EventMonitor {
                              timestamp: event.timestamp)
         // No app enumeration or UI calls inside the event callback.
         let decision = engine.process(input, options: current.options,
-            active: current.enabled && !current.excluded && !current.suspended)
+            active: current.enabled && !current.excluded && !current.suspended,
+            systemHotKeys: current.systemHotKeys)
         if decision.switchInput {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }

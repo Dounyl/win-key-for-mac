@@ -42,11 +42,29 @@ struct KeyDecision {
 
 /// Pure state machine. No permission checks, disk I/O, app discovery or UI work here.
 final class ShortcutEngine {
-    private struct Rule {
+    struct Rule: Equatable {
         let sourceCode: UInt16
         let sourceModifiers: Modifiers
         let targetCode: UInt16
         let targetModifiers: Modifiers
+
+        private static let keyNames: [UInt16: String] = [
+            0: "A", 1: "S", 3: "F", 6: "Z", 7: "X", 8: "C", 9: "V", 13: "W",
+            15: "R", 16: "Y", 17: "T", 18: "1", 19: "2", 20: "3", 21: "4",
+            22: "6", 23: "5", 24: "=", 25: "9", 26: "7", 27: "−", 28: "8", 29: "0",
+            31: "O", 35: "P", 37: "L", 45: "N", 51: "Backspace", 115: "Home",
+            117: "Delete", 119: "End", 123: "←", 124: "→"
+        ]
+
+        var sourceLabel: String {
+            var parts: [String] = []
+            if sourceModifiers.contains(.control) { parts.append("Ctrl") }
+            if sourceModifiers.contains(.option) { parts.append("Option") }
+            if sourceModifiers.contains(.shift) { parts.append("Shift") }
+            if sourceModifiers.contains(.command) { parts.append("Command") }
+            parts.append(Self.keyNames[sourceCode] ?? "键码 \(sourceCode)")
+            return parts.joined(separator: "+")
+        }
     }
 
     private static let commonRules: [Rule] = {
@@ -76,6 +94,11 @@ final class ShortcutEngine {
         }
     }()
 
+    static func rules(for options: ShortcutOptions) -> [Rule] {
+        (options.common ? commonRules : []) + (options.browser ? browserRules : []) +
+            (options.navigation ? navigationRules : [])
+    }
+
     private struct PressedMapping {
         let code: UInt16
         let replacement: Modifiers?
@@ -97,7 +120,8 @@ final class ShortcutEngine {
         cancelShiftTap()
     }
 
-    func process(_ input: KeyInput, options: ShortcutOptions, active: Bool) -> KeyDecision {
+    func process(_ input: KeyInput, options: ShortcutOptions, active: Bool,
+                 systemHotKeys: [Rule] = []) -> KeyDecision {
         var key = input
         if active && !options.capsLockCase { key.modifiers.remove(.capsLock) }
         var result = KeyDecision(code: key.code, modifiers: key.modifiers)
@@ -140,6 +164,12 @@ final class ShortcutEngine {
             result.consume = true
             result.switchInput = !key.repeatKey
             pressed[key.code] = PressedMapping(code: key.code, replacement: nil, consume: true)
+            return result
+        }
+
+        // Registered system hot keys own these chords, including during Secure Event Input.
+        // Forward their original flags to the hot-key dispatcher instead of mapping twice.
+        if systemHotKeys.contains(where: { $0.sourceCode == key.code && $0.sourceModifiers == relevant }) {
             return result
         }
 
